@@ -8,7 +8,7 @@ use std::{
     path::{Path, PathBuf},
     sync::{
         atomic::{AtomicBool, AtomicU64, Ordering},
-        Arc, Mutex,
+        Arc,
     },
     time::{Duration, Instant},
 };
@@ -23,7 +23,7 @@ use extractor::extract_text;
 enum ScanMsg {
     Progress { done: u64, total: u64, speed: f64, file: String },
     Match(PathBuf),
-    Done(u64, u64),   // (matched, total)
+    Done(u64, u64),
     Error(String),
 }
 
@@ -35,12 +35,10 @@ struct ScannerApp {
     search_text: String,
     case_sensitive: bool,
 
-    // runtime
     scanning: bool,
     cancel_flag: Arc<AtomicBool>,
     rx: Option<Receiver<ScanMsg>>,
 
-    // stats
     progress: f32,
     speed: f64,
     done_files: u64,
@@ -48,8 +46,6 @@ struct ScannerApp {
     matched_files: Vec<PathBuf>,
     current_file: String,
     log_lines: Vec<String>,
-
-    // result
     result_msg: Option<String>,
 }
 
@@ -96,7 +92,6 @@ impl ScannerApp {
             return;
         }
 
-        // reset state
         self.matched_files.clear();
         self.log_lines.clear();
         self.progress = 0.0;
@@ -200,7 +195,6 @@ impl eframe::App for ScannerApp {
 
             ui.add_space(4.0);
 
-            // Progress bar
             let bar = egui::ProgressBar::new(self.progress)
                 .show_percentage()
                 .animate(self.scanning);
@@ -236,7 +230,7 @@ impl eframe::App for ScannerApp {
     }
 }
 
-// ─── Scan Worker (background thread) ─────────────────────────────────────────
+// ─── Scan Worker ────────────────────────────────────────────────────────────────
 
 fn scan_worker(
     input: PathBuf,
@@ -246,7 +240,6 @@ fn scan_worker(
     cancel: Arc<AtomicBool>,
     tx: Sender<ScanMsg>,
 ) {
-    // collect all supported files
     let files: Vec<PathBuf> = WalkDir::new(&input)
         .follow_links(true)
         .into_iter()
@@ -260,18 +253,10 @@ fn scan_worker(
     let done_count = Arc::new(AtomicU64::new(0));
     let matched_count = Arc::new(AtomicU64::new(0));
     let start = Instant::now();
+    let keyword_lower = if !case_sensitive { keyword.to_lowercase() } else { keyword.clone() };
 
-    let keyword_lower = if !case_sensitive {
-        keyword.to_lowercase()
-    } else {
-        keyword.clone()
-    };
-
-    // process in parallel
     files.par_iter().for_each(|path| {
-        if cancel.load(Ordering::Relaxed) {
-            return;
-        }
+        if cancel.load(Ordering::Relaxed) { return; }
 
         let text = match extract_text(path) {
             Ok(t) => t,
@@ -279,12 +264,7 @@ fn scan_worker(
                 let _ = tx.send(ScanMsg::Error(format!("{}: {e}", path.display())));
                 let done = done_count.fetch_add(1, Ordering::Relaxed) + 1;
                 let elapsed = start.elapsed().as_secs_f64().max(0.001);
-                let _ = tx.send(ScanMsg::Progress {
-                    done,
-                    total,
-                    speed: done as f64 / elapsed,
-                    file: path.display().to_string(),
-                });
+                let _ = tx.send(ScanMsg::Progress { done, total, speed: done as f64 / elapsed, file: path.display().to_string() });
                 return;
             }
         };
@@ -296,31 +276,21 @@ fn scan_worker(
         };
 
         if found {
-            // copy file to output, preserving relative structure
             let rel = path.strip_prefix(&input).unwrap_or(path.as_path());
             let dest = output.join(rel);
-            if let Some(parent) = dest.parent() {
-                let _ = fs::create_dir_all(parent);
-            }
+            if let Some(parent) = dest.parent() { let _ = fs::create_dir_all(parent); }
             match fs::copy(path, &dest) {
                 Ok(_) => {
                     matched_count.fetch_add(1, Ordering::Relaxed);
                     let _ = tx.send(ScanMsg::Match(dest));
                 }
-                Err(e) => {
-                    let _ = tx.send(ScanMsg::Error(format!("复制失败 {}: {e}", path.display())));
-                }
+                Err(e) => { let _ = tx.send(ScanMsg::Error(format!("复制失败 {}: {e}", path.display()))); }
             }
         }
 
         let done = done_count.fetch_add(1, Ordering::Relaxed) + 1;
         let elapsed = start.elapsed().as_secs_f64().max(0.001);
-        let _ = tx.send(ScanMsg::Progress {
-            done,
-            total,
-            speed: done as f64 / elapsed,
-            file: path.display().to_string(),
-        });
+        let _ = tx.send(ScanMsg::Progress { done, total, speed: done as f64 / elapsed, file: path.display().to_string() });
     });
 
     let matched = matched_count.load(Ordering::Relaxed);
@@ -340,8 +310,6 @@ fn is_supported(path: &Path) -> bool {
         None => false,
     }
 }
-
-// ─── Entry Point ─────────────────────────────────────────────────────────────
 
 fn main() -> eframe::Result<()> {
     let options = eframe::NativeOptions {
