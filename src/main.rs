@@ -17,8 +17,6 @@ use walkdir::WalkDir;
 mod extractor;
 use extractor::extract_text;
 
-// ─── Messages ────────────────────────────────────────────────────────────────
-
 #[derive(Debug)]
 enum ScanMsg {
     Progress { done: u64, total: u64, speed: f64, file: String },
@@ -27,18 +25,14 @@ enum ScanMsg {
     Error(String),
 }
 
-// ─── App State ───────────────────────────────────────────────────────────────
-
 struct ScannerApp {
     input_dir: String,
     output_dir: String,
     search_text: String,
     case_sensitive: bool,
-
     scanning: bool,
     cancel_flag: Arc<AtomicBool>,
     rx: Option<Receiver<ScanMsg>>,
-
     progress: f32,
     speed: f64,
     done_files: u64,
@@ -71,6 +65,41 @@ impl Default for ScannerApp {
     }
 }
 
+// 加载 Windows 自带中文字体，按优先级依次尝试
+#[cfg(target_os = "windows")]
+fn setup_chinese_font(ctx: &egui::Context) {
+    let candidates = [
+        r"C:\Windows\Fonts\msyh.ttc",    // 微软雅黑
+        r"C:\Windows\Fonts\msyhbd.ttc",  // 微软雅黑 Bold
+        r"C:\Windows\Fonts\simhei.ttf",  // 黑体
+        r"C:\Windows\Fonts\simsun.ttc",  // 宋体（兼容性底线）
+    ];
+    for path in &candidates {
+        if let Ok(data) = fs::read(path) {
+            let mut fonts = egui::FontDefinitions::default();
+            fonts.font_data.insert(
+                "cn".to_owned(),
+                egui::FontData::from_owned(data).into(),
+            );
+            fonts
+                .families
+                .entry(egui::FontFamily::Proportional)
+                .or_default()
+                .insert(0, "cn".to_owned());
+            fonts
+                .families
+                .entry(egui::FontFamily::Monospace)
+                .or_default()
+                .insert(0, "cn".to_owned());
+            ctx.set_fonts(fonts);
+            return;
+        }
+    }
+}
+
+#[cfg(not(target_os = "windows"))]
+fn setup_chinese_font(_ctx: &egui::Context) {}
+
 impl ScannerApp {
     fn start_scan(&mut self) {
         if self.input_dir.trim().is_empty() || self.search_text.trim().is_empty() {
@@ -91,7 +120,6 @@ impl ScannerApp {
             self.result_msg = Some(format!("⚠ 无法创建输出文件夹: {e}"));
             return;
         }
-
         self.matched_files.clear();
         self.log_lines.clear();
         self.progress = 0.0;
@@ -99,17 +127,13 @@ impl ScannerApp {
         self.total_files = 0;
         self.result_msg = None;
         self.current_file.clear();
-
         let cancel = Arc::new(AtomicBool::new(false));
         self.cancel_flag = cancel.clone();
         self.scanning = true;
-
         let (tx, rx) = bounded::<ScanMsg>(512);
         self.rx = Some(rx);
-
         let keyword = self.search_text.trim().to_owned();
         let case_sensitive = self.case_sensitive;
-
         std::thread::spawn(move || {
             scan_worker(input, output, keyword, case_sensitive, cancel, tx);
         });
@@ -127,20 +151,20 @@ impl ScannerApp {
                         self.current_file = file;
                     }
                     ScanMsg::Match(p) => {
-                        self.log_lines.push(format!("✔ {}", p.display()));
+                        self.log_lines.push(format!("[OK] {}", p.display()));
                         self.matched_files.push(p);
                     }
                     ScanMsg::Done(matched, total) => {
                         self.scanning = false;
                         self.progress = 1.0;
                         self.result_msg = Some(format!(
-                            "✅ 扫描完成！共 {total} 个文件，找到 {matched} 个匹配文件"
+                            "扫描完成！共 {total} 个文件，找到 {matched} 个匹配文件"
                         ));
                         self.rx = None;
                         break;
                     }
                     ScanMsg::Error(e) => {
-                        self.log_lines.push(format!("✖ {e}"));
+                        self.log_lines.push(format!("[ERR] {e}"));
                     }
                 }
             }
@@ -156,7 +180,7 @@ impl eframe::App for ScannerApp {
         }
 
         egui::CentralPanel::default().show(ctx, |ui| {
-            ui.heading("📂 文件内容扫描器");
+            ui.heading("文件内容扫描器");
             ui.separator();
 
             egui::Grid::new("inputs")
@@ -182,12 +206,12 @@ impl eframe::App for ScannerApp {
 
             ui.add_space(6.0);
             ui.horizontal(|ui| {
-                let btn_label = if self.scanning { "⏳ 扫描中…" } else { "▶ 开始扫描" };
+                let btn_label = if self.scanning { "扫描中..." } else { "开始扫描" };
                 if ui.add_enabled(!self.scanning, egui::Button::new(btn_label)).clicked() {
                     self.start_scan();
                 }
                 if self.scanning {
-                    if ui.button("⏹ 取消").clicked() {
+                    if ui.button("取消").clicked() {
                         self.cancel_flag.store(true, Ordering::SeqCst);
                     }
                 }
@@ -229,8 +253,6 @@ impl eframe::App for ScannerApp {
         });
     }
 }
-
-// ─── Scan Worker ────────────────────────────────────────────────────────────────
 
 fn scan_worker(
     input: PathBuf,
@@ -321,6 +343,10 @@ fn main() -> eframe::Result<()> {
     eframe::run_native(
         "文件内容扫描器",
         options,
-        Box::new(|_cc| Ok(Box::new(ScannerApp::default()))),
+        Box::new(|cc| {
+            // 启动时加载 Windows 中文字体
+            setup_chinese_font(&cc.egui_ctx);
+            Ok(Box::new(ScannerApp::default()))
+        }),
     )
 }
